@@ -1,0 +1,1041 @@
+import discord
+    
+import re
+    
+import json
+    
+import asyncio
+    
+import random
+    
+import json
+    
+import os
+    
+from datetime import datetime, timedelta
+    
+import os
+    
+from discord.ext import tasks
+    
+import random
+    
+from discord.ext import commands
+    
+from discord.ui import View, Select, Modal, TextInput, Button
+    
+from discord import app_commands
+    
+
+    
+
+    
+intents = discord.Intents.all()
+    
+bot = commands.Bot(command_prefix="!", intents=intents)
+    
+
+    
+SUPPORT_ROLE_ID = 1446885041073553480
+    
+TICKET_FILE = "tickets.json"
+    
+
+    
+ticket_categories = {
+    
+    "Soporte General": "🛠️",
+    
+    "Bugs / Errores": "🐞",
+    
+    "Reporte Jugadores": "⚠️",
+    
+    "Compras Web": "🛒",
+    
+    "Apelar Sanción": "📄"
+    
+}
+    
+
+    
+if os.path.exists(TICKET_FILE):
+    
+    with open(TICKET_FILE, "r") as f:
+    
+        tickets_abiertos = json.load(f)
+    
+else:
+    
+    tickets_abiertos = {}
+    
+
+    
+def guardar_tickets():
+    
+    with open(TICKET_FILE, "w") as f:
+    
+        json.dump(tickets_abiertos, f, indent=4)
+    
+
+    
+async def get_or_create_category(guild):
+    
+    category = discord.utils.get(guild.categories, name="Tickets")
+    
+    if not category:
+    
+        category = await guild.create_category("Tickets")
+    
+    return category
+    
+
+    
+async def delete_category_if_empty(guild):
+    
+    category = discord.utils.get(guild.categories, name="Tickets")
+    
+    if category and len(category.channels) == 0:
+    
+        await category.delete()
+    
+
+    
+class CloseTicketView(discord.ui.View):
+    
+    def __init__(self):
+    
+        super().__init__(timeout=None)
+    
+
+    
+    @discord.ui.button(label="Cerrar ticket", style=discord.ButtonStyle.danger, emoji="🔒", custom_id="close_ticket_btn")
+    
+    async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
+    
+        await interaction.response.send_message("Cerrando ticket…", ephemeral=True)
+    
+        tickets_abiertos.pop(str(interaction.channel.id), None)
+    
+        guardar_tickets()
+    
+        await interaction.channel.delete()
+    
+        await delete_category_if_empty(interaction.guild)
+    
+
+    
+class TicketForm(discord.ui.Modal, title="Abrir ticket"):
+    
+    def __init__(self, category):
+    
+        super().__init__()
+    
+        self.category = category
+    
+
+    
+        self.nick = discord.ui.TextInput(
+    
+            label="Tu nick",
+    
+            placeholder="Ejemplo: HyperMCUser",
+    
+            required=True,
+    
+            max_length=50
+    
+        )
+    
+        self.add_item(self.nick)
+    
+
+    
+    async def on_submit(self, interaction: discord.Interaction):
+    
+        guild = interaction.guild
+    
+
+    
+        if str(interaction.user.id) in blacklist:
+    
+            return await interaction.response.send_message(
+    
+                "🚫 Estás en la blacklist y no puedes abrir tickets.",
+    
+                ephemeral=True
+    
+            )
+    
+
+    
+        if str(interaction.user.id) in tickets_abiertos.values():
+    
+            return await interaction.response.send_message(
+    
+                "❌ Ya tienes un ticket abierto.",
+    
+                ephemeral=True
+    
+            )
+    
+
+    
+        category_obj = await get_or_create_category(guild)
+    
+        role = guild.get_role(SUPPORT_ROLE_ID)
+    
+        if not role:
+    
+            return await interaction.response.send_message(
+    
+                "❌ Rol de soporte inexistente.",
+    
+                ephemeral=True
+    
+            )
+    
+
+    
+        channel_name = f"ticket-{interaction.user.name}".lower()
+    
+        channel_name = "".join(c for c in channel_name if c.isalnum() or c == "-")
+    
+
+    
+        ticket_channel = await guild.create_text_channel(
+    
+            channel_name,
+    
+            category=category_obj,
+    
+            overwrites={
+    
+                guild.default_role: discord.PermissionOverwrite(view_channel=False),
+    
+                interaction.user: discord.PermissionOverwrite(view_channel=True, send_messages=True),
+    
+                role: discord.PermissionOverwrite(view_channel=True, send_messages=True)
+    
+            }
+    
+        )
+    
+
+    
+        tickets_abiertos[str(ticket_channel.id)] = str(interaction.user.id)
+    
+        guardar_tickets()
+    
+
+    
+        embed = discord.Embed(
+    
+            title="🎫 Ticket Abierto",
+    
+            description=(
+    
+                f"{interaction.user.mention}, el staff {role.mention} te atenderá.\n\n"
+    
+                f"**Categoría:** {self.category}\n"
+    
+                f"**Nick:** {self.nick.value}\n\n"
+    
+                f"Explica tu problema con detalle."
+    
+            ),
+    
+            color=0x2F3136
+    
+        )
+    
+        embed.set_thumbnail(url=interaction.user.display_avatar.url)
+    
+        embed.set_footer(text="Sistema de Tickets • HyperMC")
+    
+
+    
+        await ticket_channel.send(
+    
+            content=role.mention,
+    
+            embed=embed,
+    
+            view=CloseTicketView()
+    
+        )
+    
+
+    
+        await interaction.response.send_message(
+    
+            f"✅ Ticket creado: {ticket_channel.mention}",
+    
+            ephemeral=True
+    
+        )
+    
+        
+    
+class TicketPanel(View):
+    
+    def __init__(self):
+    
+        super().__init__(timeout=None)
+    
+
+    
+    @discord.ui.select(
+    
+        placeholder="Selecciona una opción…",
+    
+        options=[
+    
+            discord.SelectOption(
+    
+                label=name,
+    
+                value=name,
+    
+                emoji=emoji
+    
+            )
+    
+            for name, emoji in ticket_categories.items()
+    
+        ],
+    
+        custom_id="ticket_select"
+    
+    )
+    
+    async def select_callback(self, interaction: discord.Interaction, select: Select):
+    
+        await interaction.response.send_modal(
+    
+            TicketForm(select.values[0])
+    
+        )
+    
+
+    
+@bot.command()
+    
+@commands.has_permissions(administrator=True)
+    
+async def tickets(ctx):
+    
+    embed = discord.Embed(
+    
+        title="Sistema de tickets de HyperMC",
+    
+        description=(
+    
+            "**SISTEMA DE TICKETS HyperMC**\n"
+    
+            "Bienvenido al sistema de soporte de HyperMC.\n"
+    
+            "Estamos aquí para ayudarte con cualquier problema o consulta que tengas.\n"
+    
+            "Por favor, selecciona la opción que más se ajuste a tu necesidad.\n\n"
+    
+            "⚠️ **Ten en cuenta la siguiente información:**\n"
+    
+            "| 01. Nuestro equipo puede responder entre **5 minutos y 2 horas**.\n"
+    
+            "| 02. Evita pedir soporte por DM; este canal garantiza atención justa.\n\n"
+    
+            "🔔 **Nota:**\n"
+    
+            "Para abrir un ticket, selecciona la opción correspondiente y un agente te atenderá lo antes posible."
+    
+        ),
+    
+        color=0x2F3136
+    
+    )
+    
+
+    
+    if ctx.guild.icon:
+    
+        embed.set_thumbnail(url=ctx.guild.icon.url)
+    
+
+    
+    embed.set_image(
+    
+        url="https://media.discordapp.net/attachments/1456387747190407231/1456391957902266478/ChatGPT_Image_1_ene_2026_17_44_41.png"
+    
+    )
+    
+
+    
+    embed.set_footer(text="Sistema de tickets de HyperMC")
+    
+
+    
+    await ctx.send(embed=embed, view=TicketPanel())
+    
+
+    
+@bot.tree.command(name="close", description="Cierra el ticket actual")
+    
+async def close(interaction: discord.Interaction):
+    
+    if not interaction.channel.name.startswith("ticket-"):
+    
+        return await interaction.response.send_message(
+    
+            "❌ Este comando solo funciona dentro de tickets.",
+    
+            ephemeral=True
+    
+        )
+    
+
+    
+    tickets_abiertos.pop(str(interaction.channel.id), None)
+    
+    guardar_tickets()
+    
+    await interaction.response.send_message("Cerrando ticket…", ephemeral=True)
+    
+    await interaction.channel.delete()
+    
+    await delete_category_if_empty(interaction.guild)
+    
+
+    
+@bot.event
+    
+async def on_ready():
+    
+    await bot.tree.sync(guild=discord.Object(id=1446704819757781077))
+    
+    bot.add_view(TicketPanel())
+    
+    bot.add_view(CloseTicketView())
+    
+
+    
+    if not check_temp_bans.is_running():
+    
+        check_temp_bans.start()
+    
+
+    
+    try:
+    
+        await bot.tree.sync()
+    
+    except Exception as e:
+    
+        print(e)
+    
+
+    
+    print(f"Bot iniciado como {bot.user}")
+    
+
+    
+@bot.event
+    
+async def on_message(message):
+    
+    if message.author.bot:
+    
+        return
+    
+
+    
+    await bot.process_commands(message)
+    
+    
+    
+BLACKLIST_FILE = "blacklist.json"
+    
+
+    
+if os.path.exists(BLACKLIST_FILE):
+    
+    with open(BLACKLIST_FILE, "r") as f:
+    
+        blacklist = json.load(f)
+    
+else:
+    
+    blacklist = []
+    
+
+    
+def guardar_blacklist():
+    
+    with open(BLACKLIST_FILE, "w") as f:
+    
+        json.dump(blacklist, f, indent=4)
+    
+
+    
+@bot.tree.command(name="blacklist", description="Bloquea a un usuario de abrir tickets")
+    
+@app_commands.describe(usuario="Usuario a bloquear")
+    
+async def blacklist_cmd(interaction: discord.Interaction, usuario: discord.Member):
+    
+
+    
+    if not interaction.user.guild_permissions.administrator:
+    
+        return await interaction.response.send_message(
+    
+            "❌ No tienes permisos.",
+    
+            ephemeral=True
+    
+        )
+    
+
+    
+    if usuario.id in blacklist:
+    
+        return await interaction.response.send_message(
+    
+            "⚠️ Ese usuario ya está en blacklist.",
+    
+            ephemeral=True
+    
+        )
+    
+
+    
+    blacklist.append(usuario.id)
+    
+    guardar_blacklist()
+    
+
+    
+    await interaction.response.send_message(
+    
+        f"🚫 {usuario.mention} fue agregado a la **blacklist de tickets**."
+    
+    )
+    
+        
+    
+BAN_CHOICES = [
+    
+    app_commands.Choice(name="1 día", value=1),
+    
+    app_commands.Choice(name="3 días", value=3),
+    
+    app_commands.Choice(name="7 días", value=7),
+    
+    app_commands.Choice(name="10 días", value=10),
+    
+    app_commands.Choice(name="30 días", value=30),
+    
+    app_commands.Choice(name="60 días", value=60),
+    
+    app_commands.Choice(name="90 días", value=90),
+    
+    app_commands.Choice(name="120 días", value=120),
+    
+    app_commands.Choice(name="Permanente", value=0)
+    
+]
+    
+
+    
+MUTE_CHOICES = [
+    
+    app_commands.Choice(name="10 minutos", value=10),
+    
+    app_commands.Choice(name="15 minutos", value=15),
+    
+    app_commands.Choice(name="30 minutos", value=30),
+    
+    app_commands.Choice(name="1 hora", value=60),
+    
+    app_commands.Choice(name="5 horas", value=300),
+    
+    app_commands.Choice(name="12 horas", value=720),
+    
+    app_commands.Choice(name="1 día", value=1440),
+    
+    app_commands.Choice(name="3 días", value=4320),
+    
+    app_commands.Choice(name="7 días", value=10080),
+    
+    app_commands.Choice(name="10 días", value=14400),
+    
+    app_commands.Choice(name="28 días (máx)", value=40320),
+    
+    app_commands.Choice(name="Permanente", value=0)
+    
+]
+    
+
+    
+@bot.tree.command(name="mute", description="Mutea un usuario con tiempo seleccionable")
+    
+@app_commands.describe(usuario="Usuario a mutear", tiempo="Duración del mute")
+    
+@app_commands.choices(tiempo=MUTE_CHOICES)
+    
+async def mute(interaction: discord.Interaction, usuario: discord.Member, tiempo: app_commands.Choice[int]):
+    
+
+    
+    if not interaction.user.guild_permissions.moderate_members:
+    
+        return await interaction.response.send_message(
+    
+            "❌ No tienes permisos para mutear.",
+    
+            ephemeral=True
+    
+        )
+    
+
+    
+    if tiempo.value == 0:
+    
+        role = discord.utils.get(interaction.guild.roles, name="Muted")
+    
+        if not role:
+    
+            role = await interaction.guild.create_role(name="Muted")
+    
+
+    
+            for channel in interaction.guild.channels:
+    
+                await channel.set_permissions(
+    
+                    role,
+    
+                    send_messages=False,
+    
+                    speak=False,
+    
+                    add_reactions=False
+    
+                )
+    
+
+    
+        await usuario.add_roles(role)
+    
+        return await interaction.response.send_message(
+    
+            f"🔇 {usuario.mention} fue muteado **permanentemente**."
+    
+        )
+    
+
+    
+    until = discord.utils.utcnow() + timedelta(minutes=tiempo.value)
+    
+    await usuario.edit(timed_out_until=until)
+    
+
+    
+    await interaction.response.send_message(
+    
+        f"🔇 {usuario.mention} fue muteado por **{tiempo.name}**."
+    
+    )
+    
+
+    
+@bot.tree.command(name="ban", description="Banea un usuario con tiempo seleccionable")
+    
+@app_commands.describe(usuario="Usuario a banear", tiempo="Duración del ban")
+    
+@app_commands.choices(tiempo=BAN_CHOICES)
+    
+async def ban(
+    
+    interaction: discord.Interaction,
+    
+    usuario: discord.Member,
+    
+    tiempo: app_commands.Choice[int]
+    
+):
+    
+    if not interaction.user.guild_permissions.ban_members:
+    
+        return await interaction.response.send_message(
+    
+            "❌ No tienes permisos para banear.",
+    
+            ephemeral=True
+    
+        )
+    
+
+    
+    if tiempo.value == 0:
+    
+        await usuario.ban(reason="Ban permanente")
+    
+        return await interaction.response.send_message(
+    
+            f"🔨 {usuario.mention} fue **baneado permanentemente**."
+    
+        )
+    
+
+    
+    until = discord.utils.utcnow() + timedelta(days=tiempo.value)
+    
+
+    
+    banned_users[str(usuario.id)] = {
+    
+        "guild_id": interaction.guild.id,
+    
+        "until": until.timestamp()
+    
+    }
+    
+    guardar_bans()
+    
+
+    
+    await usuario.ban(reason=f"Ban por {tiempo.name}")
+    
+
+    
+    await interaction.response.send_message(
+    
+        f"🔨 {usuario.mention} fue baneado por **{tiempo.name}**."
+    
+    )
+    
+
+    
+BAN_FILE = "bans.json"
+    
+
+    
+if os.path.exists(BAN_FILE):
+    
+    with open(BAN_FILE, "r") as f:
+    
+        banned_users = json.load(f)
+    
+else:
+    
+    banned_users = {}
+    
+
+    
+def guardar_bans():
+    
+    with open(BAN_FILE, "w") as f:
+    
+        json.dump(banned_users, f, indent=4)
+    
+        
+    
+@tasks.loop(minutes=1)
+    
+async def check_temp_bans():
+    
+    now = discord.utils.utcnow().timestamp()
+    
+    to_remove = []
+    
+
+    
+    for user_id, data in banned_users.items():
+    
+        if now >= data["until"]:
+    
+            guild = bot.get_guild(data["guild_id"])
+    
+            if guild:
+    
+                try:
+    
+                    await guild.unban(discord.Object(id=int(user_id)))
+    
+                except:
+    
+                    pass
+    
+            to_remove.append(user_id)
+    
+
+    
+    for user_id in to_remove:
+    
+        banned_users.pop(user_id, None)
+    
+
+    
+    if to_remove:
+    
+        guardar_bans()
+    
+        
+    
+DATA_FILE = "economy.json"
+    
+
+    
+def cargar_datos():
+    
+    if not os.path.exists(DATA_FILE):
+    
+        return {}
+    
+    with open(DATA_FILE, "r") as f:
+    
+        return json.load(f)
+    
+
+    
+def guardar_datos(data):
+    
+    with open(DATA_FILE, "w") as f:
+    
+        json.dump(data, f, indent=4)
+    
+
+    
+trabajos = [
+    
+    {"titulo": "🎨 Diseñador", "descripcion": "Diseñaste una gran página web 🌐", "dinero": (1200, 1500)},
+    
+    {"titulo": "💻 Desarrollador", "descripcion": "Creaste una app para móvil ✨", "dinero": (2200, 2500)},
+    
+    {"titulo": "👷 Obrero", "descripcion": "Construiste una mansión 🏠", "dinero": (800, 1100)},
+    
+    {"titulo": "☕ Barista", "descripcion": "Menudo café ☕", "dinero": (600, 750)},
+    
+    {"titulo": "📷 YouTuber", "descripcion": "Un gran vídeo! 📷", "dinero": (2000, 3000)},
+    
+    {"titulo": "💹 Trader", "descripcion": "Esto se te da bien", "dinero": (3000, 3500)},
+    
+    {"titulo": "🧹 Limpieza", "descripcion": "Lo dejaste reluciente! ✨", "dinero": (700, 850)},
+    
+    {"titulo": "⛏️ Minero", "descripcion": "Minaste diamantes en Minecraft 💎", "dinero": (1200, 1500)},
+    
+    {"titulo": "🛒 Cajero", "descripcion": "Trabajaste en Mercadona 🛒", "dinero": (600, 700)},
+    
+    {"titulo": "🩺 Médico", "descripcion": "Salvaste a tu paciente! ❤️", "dinero": (3000, 3500)},
+    
+    {"titulo": "⚖️ Abogado", "descripcion": "Tu cliente está agradecido 🤝", "dinero": (2500, 2800)}
+    
+]
+    
+
+    
+cooldowns = {}
+    
+
+    
+@bot.tree.command(name="work", description="Trabaja y gana dinero")
+    
+async def work(interaction: discord.Interaction):
+    
+    user_id = str(interaction.user.id)
+    
+    now = datetime.utcnow()
+    
+
+    
+    if user_id in cooldowns:
+    
+        cooldown_end = cooldowns[user_id]
+    
+        if now < cooldown_end:
+    
+            remaining = cooldown_end - now
+    
+            minutos, segundos = divmod(int(remaining.total_seconds()), 60)
+    
+            await interaction.response.send_message(f"⏳ Espera {minutos}m {segundos}s para volver a trabajar.", ephemeral=True)
+    
+            return
+    
+
+    
+    trabajo = random.choice(trabajos)
+    
+    ganancia = random.randint(*trabajo["dinero"])
+    
+
+    
+    data = cargar_datos()
+    
+    if user_id not in data:
+    
+        data[user_id] = {"dinero": 0}
+    
+    data[user_id]["dinero"] += ganancia
+    
+    guardar_datos(data)
+    
+
+    
+    cooldowns[user_id] = now + timedelta(minutes=10)
+    
+
+    
+    embed = discord.Embed(
+    
+        title=trabajo["titulo"],
+    
+        description=trabajo["descripcion"],
+    
+        color=discord.Color.green()
+    
+    )
+    
+    embed.add_field(name="💰 Ganancia", value=f"+${ganancia}", inline=False)
+    
+    embed.set_footer(text="Sistema de economía HyperMC")
+    
+    await interaction.response.send_message(embed=embed)
+    
+
+    
+@bot.tree.command(name="balance", description="Revisa tu balance o el de otro jugador")
+    
+@app_commands.describe(usuario="Usuario opcional")
+    
+async def balance(interaction: discord.Interaction, usuario: discord.Member = None):
+    
+    target = usuario or interaction.user
+    
+    user_id = str(target.id)
+    
+    data = cargar_datos()
+    
+    dinero = data.get(user_id, {}).get("dinero", 0)
+    
+
+    
+    embed = discord.Embed(
+    
+        title=f"💵 Balance de {target.display_name}",
+    
+        description=f"Tienes ${dinero}",
+    
+        color=discord.Color.blue()
+    
+    )
+    
+    embed.set_footer(text="Sistema de economía HyperMC")
+    
+    await interaction.response.send_message(embed=embed)
+    
+
+    
+@bot.tree.command(name="leaderboard", description="Top 15 usuarios con más dinero")
+    
+async def leaderboard(interaction: discord.Interaction):
+    
+    data = cargar_datos()
+    
+    if not data:
+    
+        await interaction.response.send_message("No hay datos de usuarios todavía.", ephemeral=True)
+    
+        return
+    
+
+    
+    top_usuarios = sorted(data.items(), key=lambda x: x[1].get("dinero",0), reverse=True)[:15]
+    
+    desc = ""
+    
+    for i, (user_id, info) in enumerate(top_usuarios, start=1):
+    
+        user = interaction.guild.get_member(int(user_id))
+    
+        nombre = user.display_name if user else f"Usuario no encontrado ({user_id})"
+    
+        desc += f"**{i}. {nombre}** - ${info.get('dinero',0)}\n"
+    
+
+    
+    embed = discord.Embed(
+    
+        title="🏆 Leaderboard",
+    
+        description=desc,
+    
+        color=discord.Color.gold()
+    
+    )
+    
+    embed.set_footer(text="Sistema de economía HyperMC")
+    
+    await interaction.response.send_message(embed=embed)
+    
+
+    
+@bot.tree.command(name="añadir-dinero", description="Añade dinero a un usuario (admin)")
+    
+@app_commands.describe(usuario="Usuario", cantidad="Cantidad de dinero a añadir")
+    
+async def añadir_dinero(interaction: discord.Interaction, usuario: discord.Member, cantidad: int):
+    
+    if not interaction.user.guild_permissions.administrator:
+    
+        await interaction.response.send_message("❌ No tienes permisos de administrador.", ephemeral=True)
+    
+        return
+    
+
+    
+    data = cargar_datos()
+    
+    user_id = str(usuario.id)
+    
+    if user_id not in data:
+    
+        data[user_id] = {"dinero": 0}
+    
+    data[user_id]["dinero"] += cantidad
+    
+    guardar_datos(data)
+    
+    await interaction.response.send_message(f"✅ Se añadieron ${cantidad} a {usuario.display_name}.")
+    
+
+    
+@bot.tree.command(name="remover-dinero", description="Quita dinero a un usuario (admin)")
+    
+@app_commands.describe(usuario="Usuario", cantidad="Cantidad de dinero a quitar")
+    
+async def remover_dinero(interaction: discord.Interaction, usuario: discord.Member, cantidad: int):
+    
+    if not interaction.user.guild_permissions.administrator:
+    
+        await interaction.response.send_message("❌ No tienes permisos de administrador.", ephemeral=True)
+    
+        return
+    
+
+    
+    data = cargar_datos()
+    
+    user_id = str(usuario.id)
+    
+    if user_id not in data:
+    
+        data[user_id] = {"dinero": 0}
+    
+    data[user_id]["dinero"] = max(0, data[user_id]["dinero"] - cantidad)
+    
+    guardar_datos(data)
+    
+    await interaction.response.send_message(f"✅ Se removieron ${cantidad} a {usuario.display_name}.")    
+    
+bot.run("MTQ1NjQwMTcwOTY4ODY4ODgwNQ.GJm2QP.HS9bankM4rRYAuEprWAyTBuvjwTBRMrPfnFOAg")
